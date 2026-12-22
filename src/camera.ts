@@ -7,6 +7,7 @@ import type {
   PrepareStreamCallback,
   SnapshotRequest,
   SnapshotRequestCallback,
+  StartStreamRequest,
   StreamingRequest,
   StreamRequestCallback,
   CameraController,
@@ -31,6 +32,42 @@ interface Session {
   abort: AbortController;
   pendingStart?: (error?: Error) => void;
 }
+const H264_PROFILES = ["baseline", "main", "high"];
+const H264_LEVELS = ["3.1", "3.2", "4.0"];
+const LIVE_KEYFRAME_SECONDS = 2;
+export function liveEncoderArgs(
+  video: Pick<
+    StartStreamRequest["video"],
+    "width" | "height" | "fps" | "max_bit_rate" | "profile" | "level"
+  >,
+): string[] {
+  // Apple TV enforces the negotiated profile, level and bitrate ceiling more
+  // strictly than iPhone and Mac, and needs regular keyframes to join a stream.
+  return [
+    "-preset",
+    "ultrafast",
+    "-tune",
+    "zerolatency",
+    "-pix_fmt",
+    "yuv420p",
+    "-profile:v",
+    H264_PROFILES[video.profile],
+    "-level:v",
+    H264_LEVELS[video.level],
+    "-vf",
+    `scale=${video.width}:${video.height}`,
+    "-r",
+    String(video.fps),
+    "-g",
+    String(video.fps * LIVE_KEYFRAME_SECONDS),
+    "-b:v",
+    `${video.max_bit_rate}k`,
+    "-maxrate",
+    `${video.max_bit_rate}k`,
+    "-bufsize",
+    `${video.max_bit_rate * 2}k`,
+  ];
+}
 export class Camera implements CameraStreamingDelegate {
   readonly controller: CameraController;
   readonly recording?: RecordingDelegate;
@@ -40,7 +77,8 @@ export class Camera implements CameraStreamingDelegate {
     private dvr: Dvr,
     private channel: ChannelConfig,
     accessory: PlatformAccessory,
-    diagnostic: (s: string) => void,
+    private diagnostic: (s: string) => void,
+    private info: (s: string) => void,
   ) {
     const h = api.hap;
     const resolutions: [number, number, number][] = [
@@ -225,10 +263,16 @@ export class Camera implements CameraStreamingDelegate {
         answered = true;
         clearTimeout(startupTimer);
         s.pendingStart = undefined;
+        if (err && !s.cancelled)
+          this.diagnostic(`Live video failed: ${err.message}`);
         callback(err);
       }
     };
     s.pendingStart = answer;
+    const { width, height, fps, max_bit_rate, profile, level } = request.video;
+    this.info(
+      `Live video requested: ${width}x${height}@${fps}, ${max_bit_rate} kbps, H.264 ${H264_PROFILES[profile]} ${H264_LEVELS[level]}, ${this.channel.transcode ? "converted" : "original"}`,
+    );
     try {
       const url = await this.dvr.rtsp(
           this.channel.id,
@@ -267,21 +311,7 @@ export class Camera implements CameraStreamingDelegate {
         "-c:v",
         this.channel.transcode ? "libx264" : "copy",
       ];
-      if (this.channel.transcode)
-        args.push(
-          "-preset",
-          "ultrafast",
-          "-tune",
-          "zerolatency",
-          "-pix_fmt",
-          "yuv420p",
-          "-vf",
-          `scale=${request.video.width}:${request.video.height}`,
-          "-r",
-          String(request.video.fps),
-          "-b:v",
-          `${request.video.max_bit_rate}k`,
-        );
+      if (this.channel.transcode) args.push(...liveEncoderArgs(request.video));
       args.push(
         "-payload_type",
         String(request.video.pt),
@@ -302,6 +332,8 @@ export class Camera implements CameraStreamingDelegate {
       const release = s.release;
       const p = runMedia(args, () => {
         release?.();
+        if (answered && !s.cancelled)
+          this.diagnostic("Live video ended unexpectedly");
         answer(new Error("Video process ended"));
         this.stop(request.sessionID);
         this.controller.forceStopStreamingSession(request.sessionID);
@@ -319,6 +351,7 @@ export class Camera implements CameraStreamingDelegate {
         clearTimeout(s.timer);
         s.timer = setTimeout(
           () => {
+            this.diagnostic("Live video stopped: no response from the viewer");
             answer(new Error("Video session timed out"));
             this.stop(request.sessionID);
             this.controller.forceStopStreamingSession(request.sessionID);
@@ -329,8 +362,8 @@ export class Camera implements CameraStreamingDelegate {
       s.socket.on("message", arm);
       arm();
     } catch (e) {
-      this.stop(request.sessionID);
       answer(new Error(e instanceof Error ? e.message : "Video unavailable"));
+      this.stop(request.sessionID);
     }
   }
   stop(id: string) {

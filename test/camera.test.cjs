@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { Camera } = require("../dist/camera");
+const { Camera, liveEncoderArgs } = require("../dist/camera");
 const media = require("../dist/media");
 function fixture() {
   const camera = Object.create(Camera.prototype);
@@ -22,6 +22,9 @@ function fixture() {
     channels: [{ id: 4, secondary: { codec: "H.264" } }],
     rtsp: async () => "rtsp://127.0.0.1/fixture",
   };
+  camera.warnings = [];
+  camera.diagnostic = (s) => camera.warnings.push(s);
+  camera.info = () => {};
   camera.controller = { forceStopStreamingSession: () => {} };
   return {
     camera,
@@ -113,9 +116,57 @@ test("HKSV without conversion advertises only the native source resolution and F
     { id: 4, hksv: true },
     accessory,
     () => {},
+    () => {},
   );
   assert.deepEqual(options.recording.options.video.resolutions, [
     [704, 480, 7],
   ]);
   camera.close();
+});
+test("live conversion honors the negotiated profile, level, bitrate ceiling and keyframe interval", () => {
+  const args = liveEncoderArgs({
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    max_bit_rate: 802,
+    profile: 2,
+    level: 2,
+  });
+  const value = (name) => args[args.indexOf(name) + 1];
+  assert.equal(value("-profile:v"), "high");
+  assert.equal(value("-level:v"), "4.0");
+  assert.equal(value("-vf"), "scale=1920:1080");
+  assert.equal(value("-maxrate"), "802k");
+  assert.equal(value("-bufsize"), "1604k");
+  assert.equal(value("-g"), "60");
+});
+test("live startup failure is reported and answered once", async () => {
+  const { camera, request } = fixture();
+  camera.dvr.rtsp = async () => {
+    throw Error("synthetic failure");
+  };
+  const replies = [];
+  await camera.start(request, (e) => replies.push(e));
+  assert.equal(replies.length, 1);
+  assert.deepEqual(camera.warnings, ["Live video failed: synthetic failure"]);
+  assert.equal(camera.sessions.size, 0);
+});
+test("an unexpected FFmpeg exit is reported while a viewer stop is not", async (t) => {
+  for (const viewerStopped of [false, true]) {
+    const { camera, request } = fixture();
+    const child = new EventEmitter();
+    child.stdout = { resume: () => {} };
+    const run = t.mock.method(media, "runMedia", () => child);
+    const stop = t.mock.method(media, "stopMedia", () => {});
+    await camera.start(request, () => {});
+    child.emit("spawn");
+    if (viewerStopped) camera.stop("fixture");
+    run.mock.calls[0].arguments[1]();
+    assert.deepEqual(
+      camera.warnings,
+      viewerStopped ? [] : ["Live video ended unexpectedly"],
+    );
+    run.mock.restore();
+    stop.mock.restore();
+  }
 });
