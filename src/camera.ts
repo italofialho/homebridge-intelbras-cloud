@@ -35,6 +35,12 @@ interface Session {
 const H264_PROFILES = ["baseline", "main", "high"];
 const H264_LEVELS = ["3.1", "3.2", "4.0"];
 const LIVE_KEYFRAME_SECONDS = 2;
+// A Home Hub only selects a recording configuration when it is offered standard
+// sizes. Smaller native sources are still recorded without conversion.
+const RECORDING_RESOLUTIONS: [number, number, number][] = [
+  [1280, 720, 30],
+  [1920, 1080, 30],
+];
 export function liveEncoderArgs(
   video: Pick<
     StartStreamRequest["video"],
@@ -116,6 +122,7 @@ export class Camera implements CameraStreamingDelegate {
         channel,
         () => audio(),
         diagnostic,
+        info,
       );
     this.controller = new h.CameraController({
       cameraStreamCount: 2,
@@ -140,19 +147,13 @@ export class Camera implements CameraStreamingDelegate {
                 video: {
                   type: h.VideoCodecType.H264,
                   parameters: codec,
-                  resolutions:
-                    !channel.transcode && detected?.width && detected.height
-                      ? [[detected.width, detected.height, detected.fps || 25]]
-                      : resolutions,
+                  resolutions: RECORDING_RESOLUTIONS,
                 },
                 audio: {
                   codecs: [
                     {
                       type: h.AudioRecordingCodecType.AAC_LC,
-                      samplerate: [
-                        h.AudioRecordingSamplerate.KHZ_16,
-                        h.AudioRecordingSamplerate.KHZ_32,
-                      ],
+                      samplerate: h.AudioRecordingSamplerate.KHZ_32,
                       audioChannels: 1,
                       bitrateMode: 0,
                     },

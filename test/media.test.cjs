@@ -77,6 +77,7 @@ test("recording disabled has no prebuffer work and cancels pending generator", a
     { id: 1 },
     () => false,
     () => {},
+    () => {},
   );
   delegate.updateRecordingConfiguration({
     videoCodec: { resolution: [320, 240, 15] },

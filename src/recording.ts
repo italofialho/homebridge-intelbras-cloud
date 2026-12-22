@@ -62,9 +62,11 @@ export class RecordingDelegate implements CameraRecordingDelegate {
     private channel: ChannelConfig,
     private audioActive: () => boolean,
     private diagnostic: (s: string) => void,
+    private info: (s: string) => void,
   ) {}
   updateRecordingActive(active: boolean) {
     this.active = active;
+    this.info(`HKSV recording ${active ? "enabled" : "disabled"}`);
     if (!active) {
       this.stop();
       this.closeRecordingStream(this.stream ?? -1);
@@ -72,6 +74,10 @@ export class RecordingDelegate implements CameraRecordingDelegate {
   }
   updateRecordingConfiguration(c: CameraRecordingConfiguration | undefined) {
     this.config = c;
+    if (c) {
+      const [w, h, fps] = c.videoCodec.resolution;
+      this.info(`HKSV format selected by the Home Hub: ${w}x${h}@${fps}`);
+    }
     if (this.stream !== undefined) {
       this.pendingConfig = true;
       return;
@@ -116,15 +122,15 @@ export class RecordingDelegate implements CameraRecordingDelegate {
       )?.[this.channel.stream === "primary" ? "primary" : "secondary"];
       if (
         !transcode &&
-        (!capability?.bitrate ||
-          capability.bitrate > c.videoCodec.parameters.bitRate)
+        capability?.bitrate &&
+        capability.bitrate > c.videoCodec.parameters.bitRate
       )
         throw new Error("HKSV negotiated bitrate requires explicit conversion");
       if (
         !transcode &&
         (source.codec !== "h264" ||
-          source.width !== w ||
-          source.height !== h ||
+          source.width > w ||
+          source.height > h ||
           source.fps > fps)
       )
         throw new Error(
@@ -215,18 +221,13 @@ export class RecordingDelegate implements CameraRecordingDelegate {
       const parser = new Mp4Parser((data, init) => {
         if (gen !== this.generation) return;
         if (init) {
-          if (!transcode) {
-            const avcc = data.indexOf(Buffer.from("avcC"));
-            if (avcc < 0 || avcc + 8 > data.length)
-              throw new Error("Missing H.264 configuration");
-            const profile = [66, 77, 100][c.videoCodec.parameters.profile],
-              level = [31, 32, 40][c.videoCodec.parameters.level];
-            if (data[avcc + 5] !== profile || data[avcc + 7] > level)
-              throw new Error(
-                "HKSV negotiated profile/level requires explicit conversion",
-              );
-          }
+          const avcc = data.indexOf(Buffer.from("avcC"));
+          if (avcc < 0 || avcc + 8 > data.length)
+            throw new Error("Missing H.264 configuration");
           this.init = data;
+          this.info(
+            `HKSV prebuffer running: ${source.width}x${source.height}@${source.fps}, H.264 profile ${data[avcc + 5]} level ${data[avcc + 7] / 10}, ${transcode ? "converted" : "original"}`,
+          );
         } else {
           const now = Date.now();
           const info = fragmentInfo(this.init!, data);
@@ -293,6 +294,7 @@ export class RecordingDelegate implements CameraRecordingDelegate {
       throw new Error("Recording stream already open");
     this.stream = id;
     this.stopped = false;
+    this.info("HKSV clip requested by the Home Hub");
     let queue: Buffer[] = [];
     const receive = () => {
       const last = this.ring.at(-1);

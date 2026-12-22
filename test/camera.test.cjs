@@ -91,7 +91,7 @@ test("stop completes a pending startup callback exactly once", async () => {
   await pending;
   assert.equal(replies.length, 1);
 });
-test("HKSV without conversion advertises only the native source resolution and FPS", () => {
+test("HKSV advertises only the standard recording sizes a Home Hub can select", () => {
   const hap = require("@homebridge/hap-nodejs");
   let options;
   const api = { hap: Object.create(hap) };
@@ -119,7 +119,8 @@ test("HKSV without conversion advertises only the native source resolution and F
     () => {},
   );
   assert.deepEqual(options.recording.options.video.resolutions, [
-    [704, 480, 7],
+    [1280, 720, 30],
+    [1920, 1080, 30],
   ]);
   camera.close();
 });
