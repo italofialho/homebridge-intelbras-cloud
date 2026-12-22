@@ -35,18 +35,24 @@ interface Session {
 const H264_PROFILES = ["baseline", "main", "high"];
 const H264_LEVELS = ["3.1", "3.2", "4.0"];
 const LIVE_KEYFRAME_SECONDS = 2;
+// Viewers ask for about 300 kbps, which hides the detail of the primary stream.
+const HYBRID_MIN_BITRATE_KBPS = 2000;
+type LiveVideo = Pick<
+  StartStreamRequest["video"],
+  "width" | "height" | "fps" | "max_bit_rate" | "profile" | "level"
+>;
+interface LiveSource {
+  stream: "primary" | "secondary";
+  convert: boolean;
+  video: LiveVideo;
+}
 // A Home Hub only selects a recording configuration when it is offered standard
 // sizes. Smaller native sources are still recorded without conversion.
 const RECORDING_RESOLUTIONS: [number, number, number][] = [
   [1280, 720, 30],
   [1920, 1080, 30],
 ];
-export function liveEncoderArgs(
-  video: Pick<
-    StartStreamRequest["video"],
-    "width" | "height" | "fps" | "max_bit_rate" | "profile" | "level"
-  >,
-): string[] {
+export function liveEncoderArgs(video: LiveVideo): string[] {
   // Apple TV enforces the negotiated profile, level and bitrate ceiling more
   // strictly than iPhone and Mac, and needs regular keyframes to join a stream.
   return [
@@ -243,6 +249,36 @@ export class Camera implements CameraStreamingDelegate {
     }
     void this.start(request, callback);
   }
+  private streamInfo(stream: LiveSource["stream"]) {
+    return this.dvr.channels.find((c) => c.id === this.channel.id)?.[stream];
+  }
+  private selectLiveSource(session: Session, video: LiveVideo): LiveSource {
+    const stream = this.channel.stream === "primary" ? "primary" : "secondary";
+    if (this.channel.transcode) {
+      session.release = conversions.acquire();
+      return { stream, convert: true, video };
+    }
+    if (this.channel.hybridLive) {
+      try {
+        session.release = conversions.acquire();
+        return {
+          stream: "primary",
+          convert: true,
+          video: {
+            ...video,
+            fps: Math.min(
+              video.fps,
+              this.streamInfo("primary")?.fps || video.fps,
+            ),
+            max_bit_rate: Math.max(video.max_bit_rate, HYBRID_MIN_BITRATE_KBPS),
+          },
+        };
+      } catch {
+        // Another conversion is active; the configured stream needs none.
+      }
+    }
+    return { stream, convert: false, video };
+  }
   private async start(
     request: Extract<StreamingRequest, { type: "start" }>,
     callback: StreamRequestCallback,
@@ -272,16 +308,18 @@ export class Camera implements CameraStreamingDelegate {
     s.pendingStart = answer;
     const { width, height, fps, max_bit_rate, profile, level } = request.video;
     this.info(
-      `Live video requested: ${width}x${height}@${fps}, ${max_bit_rate} kbps, H.264 ${H264_PROFILES[profile]} ${H264_LEVELS[level]}, ${this.channel.transcode ? "converted" : "original"}`,
+      `Live video requested: ${width}x${height}@${fps}, ${max_bit_rate} kbps, H.264 ${H264_PROFILES[profile]} ${H264_LEVELS[level]}`,
     );
     try {
+      const live = this.selectLiveSource(s, request.video);
+      this.info(
+        `Live video source: ${live.stream}, ${live.convert ? `converted to ${live.video.width}x${live.video.height}@${live.video.fps}, ${live.video.max_bit_rate} kbps` : "original"}`,
+      );
       const url = await this.dvr.rtsp(
           this.channel.id,
-          this.channel.stream === "primary",
+          live.stream === "primary",
         ),
-        detected = this.dvr.channels.find((c) => c.id === this.channel.id)?.[
-          this.channel.stream === "primary" ? "primary" : "secondary"
-        ];
+        detected = this.streamInfo(live.stream);
       if (s.cancelled) throw new Error("Session cancelled");
       // Discovery already reads the selected encoder codec. Avoid opening a
       // second RTSP decoder before every live session, especially at low FPS.
@@ -293,11 +331,10 @@ export class Camera implements CameraStreamingDelegate {
         answer(new Error("Session cancelled"));
         return;
       }
-      if (info.codec !== "h264" && !this.channel.transcode)
+      if (info.codec !== "h264" && !live.convert)
         throw new Error(
           "Source codec is incompatible with HomeKit; explicitly enable conversion",
         );
-      if (this.channel.transcode) s.release = conversions.acquire();
       const address = s.address.includes(":") ? `[${s.address}]` : s.address;
       const args = [
         "-rtsp_transport",
@@ -310,9 +347,9 @@ export class Camera implements CameraStreamingDelegate {
         "-sn",
         "-dn",
         "-c:v",
-        this.channel.transcode ? "libx264" : "copy",
+        live.convert ? "libx264" : "copy",
       ];
-      if (this.channel.transcode) args.push(...liveEncoderArgs(request.video));
+      if (live.convert) args.push(...liveEncoderArgs(live.video));
       args.push(
         "-payload_type",
         String(request.video.pt),

@@ -117,6 +117,12 @@
                     "type": "boolean",
                     "default": false,
                     "description": "May be required for H.265. Uses more Raspberry Pi processing power. The default limit is one video conversion at a time."
+                  },
+                  "hybridLive": {
+                    "title": "Use the primary stream for live video when possible",
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Converts the primary stream for one live camera at a time and falls back to the configured stream while another conversion is active. Recording is not affected. Ignored when video conversion is allowed above."
                   }
                 },
                 "required": ["id"]

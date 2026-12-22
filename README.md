@@ -172,6 +172,11 @@ existing `platforms` array; replace every credential placeholder:
 }
 ```
 
+Set `"hybridLive": true` on a channel that uses the secondary stream to watch its
+primary stream live. The primary stream is converted for one camera at a time; other
+cameras, such as those in the Apple TV grid, keep using the secondary stream.
+Recording always uses the configured stream.
+
 For a direct connection, use `"mode": "direct"` and `"host": "192.0.2.10"` instead
 of `serial`. DVR HTTP and RTSP ports default to 80 and 554. Set `httpPort` and
 `rtspPort` only if your DVR uses different ports. Internal proxies bind to

@@ -4,6 +4,7 @@ export interface ChannelConfig {
   stream?: "primary" | "secondary";
   hksv?: boolean;
   transcode?: boolean;
+  hybridLive?: boolean;
 }
 export interface DeviceConfig {
   id: string;

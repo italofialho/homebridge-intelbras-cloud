@@ -171,3 +171,72 @@ test("an unexpected FFmpeg exit is reported while a viewer stop is not", async (
     stop.mock.restore();
   }
 });
+function hybridFixture(t, acquire) {
+  const { camera, request } = fixture();
+  camera.channel = { id: 4, stream: "secondary", hybridLive: true };
+  camera.dvr.channels = [
+    {
+      id: 4,
+      primary: { codec: "H.265", fps: 15 },
+      secondary: { codec: "H.264", fps: 7 },
+    },
+  ];
+  const streams = [];
+  camera.dvr.rtsp = async (_id, primary) => {
+    streams.push(primary ? "primary" : "secondary");
+    return "rtsp://127.0.0.1/fixture";
+  };
+  Object.assign(request.video, {
+    width: 1280,
+    height: 720,
+    fps: 30,
+    max_bit_rate: 299,
+    profile: 2,
+    level: 2,
+  });
+  const child = new EventEmitter();
+  child.stdout = { resume: () => {} };
+  t.mock.method(media.conversions, "acquire", acquire);
+  t.mock.method(media, "stopMedia", () => {});
+  const run = t.mock.method(media, "runMedia", () => child);
+  return { camera, request, streams, run };
+}
+test("hybrid live converts the primary stream and releases the conversion once finished", async (t) => {
+  let released = 0;
+  const { camera, request, streams, run } = hybridFixture(
+    t,
+    () => () => released++,
+  );
+  await camera.start(request, () => {});
+  const [args, onClose] = run.mock.calls[0].arguments;
+  const value = (name) => args[args.indexOf(name) + 1];
+  assert.deepEqual(streams, ["primary"]);
+  assert.equal(value("-c:v"), "libx264");
+  assert.equal(value("-maxrate"), "2000k");
+  assert.equal(value("-r"), "15");
+  assert.equal(released, 0);
+  onClose();
+  assert.equal(released, 1);
+});
+test("hybrid live falls back to the configured stream while another conversion is active", async (t) => {
+  const { camera, request, streams, run } = hybridFixture(t, () => {
+    throw Error("Conversion limit reached");
+  });
+  await camera.start(request, () => {});
+  const args = run.mock.calls[0].arguments[0];
+  assert.deepEqual(streams, ["secondary"]);
+  assert.equal(args[args.indexOf("-c:v") + 1], "copy");
+  assert.deepEqual(camera.warnings, []);
+});
+test("hybrid live releases the conversion when the viewer leaves before the video starts", async (t) => {
+  let released = 0;
+  const { camera, request, run } = hybridFixture(t, () => () => released++);
+  let resolve;
+  camera.dvr.rtsp = () => new Promise((r) => (resolve = r));
+  const pending = camera.start(request, () => {});
+  camera.stop("fixture");
+  resolve("rtsp://127.0.0.1/fixture");
+  await pending;
+  assert.equal(released, 1);
+  assert.equal(run.mock.callCount(), 0);
+});
